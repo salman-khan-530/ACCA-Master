@@ -42,6 +42,8 @@ export const McqPractice: React.FC = () => {
   const [isSubmitted, setIsSubmitted] = useState<boolean>(false);
   const [isSaved, setIsSaved] = useState<boolean>(false);
   const [startTime, setStartTime] = useState<number>(Date.now());
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isVerifying, setIsVerifying] = useState<boolean>(false);
 
   // Session state: map questionId -> { selectedOptionId, isCorrect, correctOptionId, explanation }
   const [sessionAnswers, setSessionAnswers] = useState<
@@ -133,41 +135,51 @@ export const McqPractice: React.FC = () => {
       setSelectedOption(null);
       setIsSubmitted(false);
     }
+    setSubmitError(null);
     setStartTime(Date.now());
   }, [currentIndex, currentQuestion, userProfile, sessionAnswers]);
 
   const handleSelectOption = (optionId: string) => {
     if (isSubmitted) return; // Prevent changing after submission
+    setSubmitError(null);
     setSelectedOption(optionId);
   };
 
   const handleSubmitAnswer = async () => {
-    if (!selectedOption || !currentQuestion || isSubmitted) return;
+    if (!selectedOption || !currentQuestion || isSubmitted || isVerifying) return;
 
+    setSubmitError(null);
+    setIsVerifying(true);
     const timeSpentSeconds = Math.max(1, Math.round((Date.now() - startTime) / 1000));
 
-    // Verify and record attempt through dbService (MCQ answer protection)
-    const verification = await dbService.verifyAndRecordQuestionAttempt({
-      userId: userProfile?.uid || 'guest-student',
-      paperId: currentQuestion.paperId,
-      topicId: currentQuestion.topicId,
-      questionId: currentQuestion.id,
-      selectedOptionId: selectedOption,
-      timeSpentSeconds,
-      mode: 'practice',
-    });
-
-    setSessionAnswers((prev) => ({
-      ...prev,
-      [currentQuestion.id]: {
+    try {
+      // Verify and record attempt through dbService (MCQ answer protection)
+      const verification = await dbService.verifyAndRecordQuestionAttempt({
+        userId: userProfile?.uid || 'guest-student',
+        paperId: currentQuestion.paperId,
+        topicId: currentQuestion.topicId,
+        questionId: currentQuestion.id,
         selectedOptionId: selectedOption,
-        isCorrect: verification.isCorrect,
-        correctOptionId: verification.correctOptionId,
-        explanation: verification.explanation,
-      },
-    }));
+        timeSpentSeconds,
+        mode: 'practice',
+      });
 
-    setIsSubmitted(true);
+      setSessionAnswers((prev) => ({
+        ...prev,
+        [currentQuestion.id]: {
+          selectedOptionId: selectedOption,
+          isCorrect: verification.isCorrect,
+          correctOptionId: verification.correctOptionId,
+          explanation: verification.explanation,
+        },
+      }));
+
+      setIsSubmitted(true);
+    } catch (err: any) {
+      setSubmitError(err?.message || 'Verification failed. Please retry.');
+    } finally {
+      setIsVerifying(false);
+    }
   };
 
   const handleToggleBookmark = async () => {
@@ -492,12 +504,20 @@ export const McqPractice: React.FC = () => {
                 );
               })()}
 
+              {/* Submission Error Banner */}
+              {submitError && (
+                <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl flex items-center gap-2 font-semibold">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-500" />
+                  <span>{submitError}</span>
+                </div>
+              )}
+
               {/* Bottom Action Bar */}
               <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
                 <button
                   type="button"
                   onClick={handlePrevious}
-                  disabled={currentIndex === 0}
+                  disabled={currentIndex === 0 || isVerifying}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl disabled:opacity-40 transition flex items-center gap-1.5"
                 >
                   <ChevronLeft className="w-4 h-4" /> Previous
@@ -507,16 +527,16 @@ export const McqPractice: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleSubmitAnswer}
-                    disabled={!selectedOption}
+                    disabled={!selectedOption || isVerifying}
                     className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition disabled:opacity-50 flex items-center gap-2"
                   >
-                    <Check className="w-4 h-4" /> Submit Answer
+                    <Check className="w-4 h-4" /> {isVerifying ? 'Verifying...' : 'Submit Answer'}
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={handleNext}
-                    disabled={currentIndex === filteredQuestions.length - 1}
+                    disabled={currentIndex === filteredQuestions.length - 1 || isVerifying}
                     className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition disabled:opacity-40 flex items-center gap-1.5"
                   >
                     Next Question <ChevronRight className="w-4 h-4" />

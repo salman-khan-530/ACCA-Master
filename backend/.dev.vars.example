@@ -1,0 +1,21 @@
+# ==============================================================================
+# ACCA MASTER BACKEND — LOCAL DEVELOPMENT SECRETS TEMPLATE (.dev.vars)
+# ==============================================================================
+# Copy this file to '.dev.vars' for local development with `wrangler dev`.
+# DO NOT COMMIT '.dev.vars' to Git. Real secrets must be injected into
+# Cloudflare Worker secrets via `wrangler secret put <KEY>` in production/staging.
+#
+# NOTE: Health checks (/api/health) and basic routing DO NOT require service
+# account credentials. Credentials are only needed when running server-to-server
+# Firestore operations.
+# ==============================================================================
+
+# Unmistakable fictional placeholder for Google Cloud Service Account Email
+FIREBASE_CLIENT_EMAIL="placeholder-service-account@example-fictional-project.iam.gserviceaccount.com"
+
+# Fictional placeholder for RSA Private Key (PEM format, newline-delimited)
+# Real credentials must NEVER be placed in example files or committed to Git.
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nFICTIONAL_PLACEHOLDER_KEY_NOT_VALID_FOR_REAL_USE\n-----END PRIVATE KEY-----\n"
+
+# Allowed CORS Origins (comma-separated list for local frontend dev servers)
+CORS_ORIGINS="http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173"

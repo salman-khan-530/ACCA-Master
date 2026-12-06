@@ -18,7 +18,8 @@ import { SAMPLE_FA1_QUESTIONS } from '../data/sampleQuestionsData';
 import { SAMPLE_MOCK_EXAMS } from '../data/mockExamsData';
 import { SAMPLE_RESOURCES } from '../data/learningResourcesData';
 import { SAMPLE_ANNOUNCEMENTS } from '../data/announcementsData';
-import { firestore, isFirebaseConfigured } from './firebase';
+import { firestore, auth, isFirebaseConfigured } from './firebase';
+import { apiClient } from './apiClient';
 import {
   collection,
   doc,
@@ -356,11 +357,12 @@ export const dbService = {
   },
 
   async updatePaper(id: string, updates: Partial<AccaPaper>): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await updateDoc(doc(firestore, 'papers', id), updates);
-      } catch (err) {
-        console.warn('Firestore updatePaper fallback:', err);
+        await apiClient.adminUpdatePaper(id, updates);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdatePaper error:', err);
+        throw new Error(err?.message || 'Failed to update paper via admin API.');
       }
     }
     const papers = getLocal<AccaPaper[]>(STORAGE_KEYS.PAPERS, ACCA_PAPERS);
@@ -369,6 +371,33 @@ export const dbService = {
       papers[idx] = { ...papers[idx], ...updates };
       setLocal(STORAGE_KEYS.PAPERS, papers);
     }
+  },
+
+  async addPaper(paper: AccaPaper): Promise<void> {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      try {
+        await apiClient.adminAddPaper(paper);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminAddPaper error:', err);
+        throw new Error(err?.message || 'Failed to create paper via admin API.');
+      }
+    }
+    const papers = getLocal<AccaPaper[]>(STORAGE_KEYS.PAPERS, ACCA_PAPERS);
+    papers.push(paper);
+    setLocal(STORAGE_KEYS.PAPERS, papers);
+  },
+
+  async deletePaper(id: string): Promise<void> {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      try {
+        await apiClient.adminDeletePaper(id);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminDeletePaper error:', err);
+        throw new Error(err?.message || 'Failed to delete paper via admin API.');
+      }
+    }
+    const papers = getLocal<AccaPaper[]>(STORAGE_KEYS.PAPERS, ACCA_PAPERS);
+    setLocal(STORAGE_KEYS.PAPERS, papers.filter((p) => p.id !== id));
   },
 
   // --- TOPICS ---
@@ -400,11 +429,12 @@ export const dbService = {
   },
 
   async addTopic(topic: Topic): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await setDoc(doc(firestore, 'topics', topic.id), topic);
-      } catch (err) {
-        console.warn('Firestore addTopic fallback:', err);
+        await apiClient.adminAddTopic(topic);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminAddTopic error:', err);
+        throw new Error(err?.message || 'Failed to create topic via admin API.');
       }
     }
     const topics = getLocal<Topic[]>(STORAGE_KEYS.TOPICS, FA1_TOPICS);
@@ -413,11 +443,12 @@ export const dbService = {
   },
 
   async updateTopic(topicId: string, updates: Partial<Topic>): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await updateDoc(doc(firestore, 'topics', topicId), updates);
-      } catch (err) {
-        console.warn('Firestore updateTopic fallback:', err);
+        await apiClient.adminUpdateTopic(topicId, updates);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdateTopic error:', err);
+        throw new Error(err?.message || 'Failed to update topic via admin API.');
       }
     }
     const topics = getLocal<Topic[]>(STORAGE_KEYS.TOPICS, FA1_TOPICS);
@@ -429,11 +460,12 @@ export const dbService = {
   },
 
   async deleteTopic(topicId: string): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await deleteDoc(doc(firestore, 'topics', topicId));
-      } catch (err) {
-        console.warn('Firestore deleteTopic fallback:', err);
+        await apiClient.adminDeleteTopic(topicId);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminDeleteTopic error:', err);
+        throw new Error(err?.message || 'Failed to delete topic via admin API.');
       }
     }
     const topics = getLocal<Topic[]>(STORAGE_KEYS.TOPICS, FA1_TOPICS);
@@ -476,24 +508,28 @@ export const dbService = {
             return data;
           });
 
-          // If admin requested full answer data, merge from question_answers collection
+          // If admin requested full answer data, attempt merge if permitted
           if (includeAnswers) {
-            const answerSnaps = await getDocs(collection(firestore, 'question_answers'));
-            const answerMap = new Map<string, { correctOptionId: string; explanation: string }>();
-            answerSnaps.forEach((docSnap) => {
-              const ansData = docSnap.data();
-              answerMap.set(docSnap.id, {
-                correctOptionId: ansData.correctOptionId || '',
-                explanation: ansData.explanation || '',
+            try {
+              const answerSnaps = await getDocs(collection(firestore, 'question_answers'));
+              const answerMap = new Map<string, { correctOptionId: string; explanation: string }>();
+              answerSnaps.forEach((docSnap) => {
+                const ansData = docSnap.data();
+                answerMap.set(docSnap.id, {
+                  correctOptionId: ansData.correctOptionId || '',
+                  explanation: ansData.explanation || '',
+                });
               });
-            });
 
-            return publicQuestions.map((pq) => {
-              const ans = answerMap.get(pq.id);
-              return ans
-                ? { ...pq, correctOptionId: ans.correctOptionId, explanation: ans.explanation }
-                : pq;
-            });
+              return publicQuestions.map((pq) => {
+                const ans = answerMap.get(pq.id);
+                return ans
+                  ? { ...pq, correctOptionId: ans.correctOptionId, explanation: ans.explanation }
+                  : pq;
+              });
+            } catch {
+              // question_answers direct reads are forbidden by security rules; falls through to public questions
+            }
           }
 
           return publicQuestions;
@@ -529,20 +565,10 @@ export const dbService = {
   },
 
   async addQuestion(question: Question): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
-      try {
-        // Separate public question data from private answer data
-        const { correctOptionId, explanation, ...publicData } = question;
-        await setDoc(doc(firestore, 'questions', question.id), publicData);
-        await setDoc(doc(firestore, 'question_answers', question.id), {
-          questionId: question.id,
-          correctOptionId: correctOptionId || 'A',
-          explanation: explanation || '',
-          updatedAt: new Date().toISOString(),
-        });
-      } catch (err) {
-        console.warn('Firestore addQuestion fallback:', err);
-      }
+    try {
+      await apiClient.adminAddQuestion(question);
+    } catch (err) {
+      console.warn('Backend adminAddQuestion fallback:', err);
     }
     const questions = getLocal<Question[]>(STORAGE_KEYS.QUESTIONS, SAMPLE_FA1_QUESTIONS);
     questions.push(question);
@@ -550,25 +576,10 @@ export const dbService = {
   },
 
   async updateQuestion(id: string, updates: Partial<Question>): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
-      try {
-        const publicUpdates: any = { ...updates };
-        delete publicUpdates.correctOptionId;
-        delete publicUpdates.explanation;
-
-        if (Object.keys(publicUpdates).length > 0) {
-          await updateDoc(doc(firestore, 'questions', id), publicUpdates);
-        }
-
-        if (updates.correctOptionId !== undefined || updates.explanation !== undefined) {
-          const ansUpdates: any = { updatedAt: new Date().toISOString() };
-          if (updates.correctOptionId !== undefined) ansUpdates.correctOptionId = updates.correctOptionId;
-          if (updates.explanation !== undefined) ansUpdates.explanation = updates.explanation;
-          await setDoc(doc(firestore, 'question_answers', id), ansUpdates, { merge: true });
-        }
-      } catch (err) {
-        console.warn('Firestore updateQuestion fallback:', err);
-      }
+    try {
+      await apiClient.adminUpdateQuestion(id, updates);
+    } catch (err) {
+      console.warn('Backend adminUpdateQuestion fallback:', err);
     }
     const questions = getLocal<Question[]>(STORAGE_KEYS.QUESTIONS, SAMPLE_FA1_QUESTIONS);
     const idx = questions.findIndex((q) => q.id === id);
@@ -579,15 +590,10 @@ export const dbService = {
   },
 
   async deleteQuestion(id: string): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
-      try {
-        await Promise.all([
-          deleteDoc(doc(firestore, 'questions', id)),
-          deleteDoc(doc(firestore, 'question_answers', id)),
-        ]);
-      } catch (err) {
-        console.warn('Firestore deleteQuestion fallback:', err);
-      }
+    try {
+      await apiClient.adminDeleteQuestion(id);
+    } catch (err) {
+      console.warn('Backend adminDeleteQuestion fallback:', err);
     }
     const questions = getLocal<Question[]>(STORAGE_KEYS.QUESTIONS, SAMPLE_FA1_QUESTIONS);
     setLocal(
@@ -597,21 +603,10 @@ export const dbService = {
   },
 
   async importQuestions(newQuestions: Question[]): Promise<number> {
-    if (isFirebaseConfigured() && firestore) {
-      for (const q of newQuestions) {
-        try {
-          const { correctOptionId, explanation, ...publicData } = q;
-          await setDoc(doc(firestore, 'questions', q.id), publicData);
-          await setDoc(doc(firestore, 'question_answers', q.id), {
-            questionId: q.id,
-            correctOptionId: correctOptionId || 'A',
-            explanation: explanation || '',
-            updatedAt: new Date().toISOString(),
-          });
-        } catch (err) {
-          console.warn('Firestore batch question import item error:', err);
-        }
-      }
+    try {
+      await apiClient.adminImportQuestions(newQuestions);
+    } catch (err) {
+      console.warn('Backend adminImportQuestions fallback:', err);
     }
     const questions = getLocal<Question[]>(STORAGE_KEYS.QUESTIONS, SAMPLE_FA1_QUESTIONS);
     const existingIds = new Set(questions.map((q) => q.id));
@@ -622,7 +617,9 @@ export const dbService = {
         addedCount++;
       } else {
         const idx = questions.findIndex((item) => item.id === q.id);
-        questions[idx] = q;
+        if (idx !== -1) {
+          questions[idx] = q;
+        }
       }
     }
     setLocal(STORAGE_KEYS.QUESTIONS, questions);
@@ -640,56 +637,65 @@ export const dbService = {
     mode: 'practice' | 'mock_exam';
   }): Promise<{ isCorrect: boolean; correctOptionId: string; explanation: string }> {
     const attemptId = `${input.userId}_${input.questionId}`;
-    let isCorrect = false;
-    let correctOptionId = 'A';
-    let explanation = '';
 
-    // First, locate the authentic correct answer
-    if (isFirebaseConfigured() && firestore) {
+    // 1. Authenticated Backend Verification
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        // Record the attempt first to satisfy the exists() security rule
-        const initialAttempt: QuestionAttempt = {
+        const res = await apiClient.verifyPracticeAnswer({
+          questionId: input.questionId,
+          selectedOptionId: input.selectedOptionId,
+          paperId: input.paperId,
+          topicId: input.topicId,
+          timeSpentSeconds: input.timeSpentSeconds,
+        });
+
+        // Store in local cache for instant session recall
+        const attempt: QuestionAttempt = {
           id: attemptId,
           userId: input.userId,
           paperId: input.paperId,
           topicId: input.topicId,
           questionId: input.questionId,
           selectedOptionId: input.selectedOptionId,
-          isCorrect: false, // will update once evaluated
+          isCorrect: res.isCorrect,
           timeSpentSeconds: input.timeSpentSeconds,
           timestamp: new Date().toISOString(),
           mode: input.mode,
         };
-        await setDoc(doc(firestore, 'question_attempts', attemptId), initialAttempt);
-
-        // Fetch answer document (permitted now that question_attempts doc exists)
-        const ansSnap = await getDoc(doc(firestore, 'question_answers', input.questionId));
-        if (ansSnap.exists()) {
-          const ansData = ansSnap.data();
-          correctOptionId = ansData.correctOptionId;
-          explanation = ansData.explanation || '';
-          isCorrect = input.selectedOptionId.toUpperCase() === correctOptionId.toUpperCase();
-
-          // Update attempt with final verified result
-          await updateDoc(doc(firestore, 'question_attempts', attemptId), { isCorrect });
+        const attempts = getLocal<QuestionAttempt[]>(STORAGE_KEYS.QUESTION_ATTEMPTS, []);
+        const existingIdx = attempts.findIndex((a) => a.id === attemptId);
+        if (existingIdx !== -1) {
+          attempts[existingIdx] = attempt;
+        } else {
+          attempts.push(attempt);
         }
-      } catch (err) {
-        console.warn('Firestore verifyAndRecordQuestionAttempt fallback:', err);
+        setLocal(STORAGE_KEYS.QUESTION_ATTEMPTS, attempts);
+
+        return {
+          isCorrect: res.isCorrect,
+          correctOptionId: res.correctOptionId,
+          explanation: res.explanation,
+        };
+      } catch (err: any) {
+        // Enforce security rule: never silently fake success in localStorage if backend fails
+        console.error('[ACCA Master Verification Error]:', err);
+        throw new Error(err?.message || 'Answer verification service unavailable. Please retry.');
       }
     }
 
-    // Local / fallback matching if offline or not found
-    if (!explanation) {
-      const allLocal = getLocal<Question[]>(STORAGE_KEYS.QUESTIONS, SAMPLE_FA1_QUESTIONS);
-      const matched = allLocal.find((q) => q.id === input.questionId);
-      if (matched) {
-        correctOptionId = matched.correctOptionId;
-        explanation = matched.explanation;
-        isCorrect = input.selectedOptionId.toUpperCase() === correctOptionId.toUpperCase();
-      }
+    // 2. Local Demo Mode (only when Firebase is genuinely unconfigured)
+    let isCorrect = false;
+    let correctOptionId = 'A';
+    let explanation = '';
+
+    const allLocal = getLocal<Question[]>(STORAGE_KEYS.QUESTIONS, SAMPLE_FA1_QUESTIONS);
+    const matched = allLocal.find((q) => q.id === input.questionId);
+    if (matched) {
+      correctOptionId = matched.correctOptionId;
+      explanation = matched.explanation;
+      isCorrect = input.selectedOptionId.toUpperCase() === correctOptionId.toUpperCase();
     }
 
-    // Persist locally for session consistency
     const attempt: QuestionAttempt = {
       id: attemptId,
       userId: input.userId,
@@ -831,11 +837,12 @@ export const dbService = {
   },
 
   async addMockExam(exam: MockExam): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await setDoc(doc(firestore, 'mock_exams', exam.id), exam);
-      } catch (err) {
-        console.warn('Firestore addMockExam fallback:', err);
+        await apiClient.adminAddMockExam(exam);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminAddMockExam error:', err);
+        throw new Error(err?.message || 'Failed to create mock exam via admin API.');
       }
     }
     const exams = getLocal<MockExam[]>(STORAGE_KEYS.MOCK_EXAMS, SAMPLE_MOCK_EXAMS);
@@ -844,11 +851,12 @@ export const dbService = {
   },
 
   async updateMockExam(id: string, updates: Partial<MockExam>): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await updateDoc(doc(firestore, 'mock_exams', id), updates);
-      } catch (err) {
-        console.warn('Firestore updateMockExam fallback:', err);
+        await apiClient.adminUpdateMockExam(id, updates);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdateMockExam error:', err);
+        throw new Error(err?.message || 'Failed to update mock exam via admin API.');
       }
     }
     const exams = getLocal<MockExam[]>(STORAGE_KEYS.MOCK_EXAMS, SAMPLE_MOCK_EXAMS);
@@ -860,11 +868,12 @@ export const dbService = {
   },
 
   async deleteMockExam(id: string): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await deleteDoc(doc(firestore, 'mock_exams', id));
-      } catch (err) {
-        console.warn('Firestore deleteMockExam fallback:', err);
+        await apiClient.adminDeleteMockExam(id);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminDeleteMockExam error:', err);
+        throw new Error(err?.message || 'Failed to delete mock exam via admin API.');
       }
     }
     const exams = getLocal<MockExam[]>(STORAGE_KEYS.MOCK_EXAMS, SAMPLE_MOCK_EXAMS);
@@ -891,6 +900,64 @@ export const dbService = {
     setLocal(STORAGE_KEYS.EXAM_ATTEMPTS, list);
   },
 
+  async startExamSession(mockExamId: string): Promise<{ attempt: any; questions: Question[] }> {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      try {
+        const res = await apiClient.startExam(mockExamId);
+        return { attempt: res.attempt, questions: res.questions };
+      } catch (err: any) {
+        console.error('[ACCA Master] Failed to start exam session on backend:', err);
+        throw new Error(err?.message || 'Failed to start exam session. Please retry.');
+      }
+    }
+
+    // Local demo fallback when Firebase is not configured
+    const exam = await this.getMockExamById(mockExamId);
+    if (!exam) throw new Error('Mock exam not found.');
+    const allQuestions = await this.getQuestions(exam.paperId);
+    let examQuestions: Question[] = [];
+    if (exam.questionIds && exam.questionIds.length > 0) {
+      const qMap = new Map(allQuestions.map((q) => [q.id, q]));
+      examQuestions = exam.questionIds
+        .map((id) => qMap.get(id))
+        .filter((q): q is Question => Boolean(q));
+    }
+    if (examQuestions.length === 0) {
+      examQuestions = allQuestions.slice(0, exam.totalQuestions);
+    }
+    const attemptId = `attempt-demo-${Date.now()}`;
+    return {
+      attempt: {
+        id: attemptId,
+        mockExamId: exam.id,
+        paperId: exam.paperId,
+        examTitle: exam.title,
+        durationMinutes: exam.durationMinutes,
+        totalQuestions: examQuestions.length,
+        status: 'in_progress',
+        startedAt: new Date().toISOString(),
+        deadlineAt: new Date(Date.now() + exam.durationMinutes * 60 * 1000).toISOString(),
+      },
+      questions: examQuestions,
+    };
+  },
+
+  async autosaveExamSession(
+    attemptId: string,
+    payload: {
+      answers: Record<string, string>;
+      markedForReview: string[];
+      clientVersion?: number;
+      timeSpentSeconds?: number;
+    }
+  ): Promise<{ autosaveVersion: number; savedAt: string }> {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      const res = await apiClient.autosaveExam(attemptId, payload);
+      return { autosaveVersion: res.autosaveVersion, savedAt: res.savedAt };
+    }
+    return { autosaveVersion: 1, savedAt: new Date().toISOString() };
+  },
+
   async scoreAndRecordExamAttempt(input: {
     id: string;
     userId: string;
@@ -906,6 +973,48 @@ export const dbService = {
     markedForReview: string[];
     status: 'submitted' | 'timed_out';
   }): Promise<ExamAttempt> {
+    // 1. Authenticated Backend Submission
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      try {
+        const res = await apiClient.submitExam(input.id, {
+          answers: input.answers,
+          markedForReview: input.markedForReview,
+        });
+
+        const attemptRecord: ExamAttempt = {
+          id: input.id,
+          userId: input.userId,
+          mockExamId: input.mockExamId,
+          paperId: input.paperId,
+          examTitle: input.examTitle,
+          startedAt: input.startedAt,
+          submittedAt: res.submittedAt,
+          durationMinutes: input.durationMinutes,
+          timeSpentSeconds: input.timeSpentSeconds,
+          totalQuestions: input.totalQuestions,
+          totalMarks: res.totalMarks,
+          obtainedMarks: res.obtainedMarks,
+          percentage: res.percentage,
+          isPassed: res.isPassed,
+          answers: input.answers,
+          markedForReview: input.markedForReview,
+          status: res.status,
+        };
+
+        const list = getLocal<ExamAttempt[]>(STORAGE_KEYS.EXAM_ATTEMPTS, []);
+        const idx = list.findIndex((a) => a.id === input.id);
+        if (idx !== -1) list[idx] = attemptRecord;
+        else list.push(attemptRecord);
+        setLocal(STORAGE_KEYS.EXAM_ATTEMPTS, list);
+
+        return attemptRecord;
+      } catch (err: any) {
+        console.error('[ACCA Master Exam Submit Error]:', err);
+        throw new Error(err?.message || 'Exam submission service unavailable. Please retry.');
+      }
+    }
+
+    // 2. Local Demo Mode (only when Firebase is genuinely unconfigured)
     const fullQuestions = await this.getQuestions(input.paperId, undefined, true);
     const qMap = new Map(fullQuestions.map((q) => [q.id, q]));
 
@@ -986,6 +1095,16 @@ export const dbService = {
   },
 
   async getQuestionsForReview(paperId: string, attemptId: string): Promise<Question[]> {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      try {
+        const res = await apiClient.getExamResult(attemptId);
+        if (res && res.reviewQuestions && res.reviewQuestions.length > 0) {
+          return res.reviewQuestions;
+        }
+      } catch (err) {
+        console.warn('[ACCA Master] Failed to fetch review questions from backend:', err);
+      }
+    }
     const attempt = await this.getExamAttemptById(attemptId);
     if (!attempt || (attempt.status !== 'submitted' && attempt.status !== 'timed_out')) {
       return this.getQuestions(paperId, undefined, false);
@@ -995,6 +1114,26 @@ export const dbService = {
 
   // --- LEADERBOARD ---
   async getLeaderboard(paperId?: string): Promise<LeaderboardEntry[]> {
+    if (isFirebaseConfigured()) {
+      try {
+        const res = await apiClient.getLeaderboard(paperId);
+        if (res && res.leaderboard && res.leaderboard.length > 0) {
+          return res.leaderboard.map((e: any) => ({
+            userId: e.userId,
+            displayName: e.displayName,
+            totalPoints: e.totalPoints,
+            completedExams: e.mockExamsAttempted,
+            averageScore: e.averageExamScore,
+            totalQuestionsAttempted: e.practiceQuestionsAttempted,
+            correctAnswers: 0,
+            lastActive: new Date().toISOString(),
+          }));
+        }
+      } catch (err) {
+        console.warn('[ACCA Master] Failed to fetch verified leaderboard from backend:', err);
+      }
+    }
+
     const users = getLocal<UserProfile[]>(STORAGE_KEYS.USERS, []);
     const examAttempts = getLocal<ExamAttempt[]>(STORAGE_KEYS.EXAM_ATTEMPTS, []);
     const qAttempts = getLocal<QuestionAttempt[]>(STORAGE_KEYS.QUESTION_ATTEMPTS, []);
@@ -1069,11 +1208,12 @@ export const dbService = {
   },
 
   async addResource(resource: LearningResource): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await setDoc(doc(firestore, 'resources', resource.id), resource);
-      } catch (err) {
-        console.warn('Firestore addResource fallback:', err);
+        await apiClient.adminAddResource(resource);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminAddResource error:', err);
+        throw new Error(err?.message || 'Failed to add learning resource via admin API.');
       }
     }
     const list = getLocal<LearningResource[]>(STORAGE_KEYS.RESOURCES, SAMPLE_RESOURCES);
@@ -1082,11 +1222,12 @@ export const dbService = {
   },
 
   async updateResource(id: string, updates: Partial<LearningResource>): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await updateDoc(doc(firestore, 'resources', id), updates);
-      } catch (err) {
-        console.warn('Firestore updateResource fallback:', err);
+        await apiClient.adminUpdateResource(id, updates);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdateResource error:', err);
+        throw new Error(err?.message || 'Failed to update learning resource via admin API.');
       }
     }
     const list = getLocal<LearningResource[]>(STORAGE_KEYS.RESOURCES, SAMPLE_RESOURCES);
@@ -1098,11 +1239,12 @@ export const dbService = {
   },
 
   async deleteResource(id: string): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await deleteDoc(doc(firestore, 'resources', id));
-      } catch (err) {
-        console.warn('Firestore deleteResource fallback:', err);
+        await apiClient.adminDeleteResource(id);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminDeleteResource error:', err);
+        throw new Error(err?.message || 'Failed to delete learning resource via admin API.');
       }
     }
     const list = getLocal<LearningResource[]>(STORAGE_KEYS.RESOURCES, SAMPLE_RESOURCES);
@@ -1132,11 +1274,12 @@ export const dbService = {
   },
 
   async addAnnouncement(announcement: Announcement): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await setDoc(doc(firestore, 'announcements', announcement.id), announcement);
-      } catch (err) {
-        console.warn('Firestore addAnnouncement fallback:', err);
+        await apiClient.adminAddAnnouncement(announcement);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminAddAnnouncement error:', err);
+        throw new Error(err?.message || 'Failed to create announcement via admin API.');
       }
     }
     const list = getLocal<Announcement[]>(STORAGE_KEYS.ANNOUNCEMENTS, SAMPLE_ANNOUNCEMENTS);
@@ -1145,11 +1288,12 @@ export const dbService = {
   },
 
   async updateAnnouncement(id: string, updates: Partial<Announcement>): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await updateDoc(doc(firestore, 'announcements', id), updates);
-      } catch (err) {
-        console.warn('Firestore updateAnnouncement fallback:', err);
+        await apiClient.adminUpdateAnnouncement(id, updates);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdateAnnouncement error:', err);
+        throw new Error(err?.message || 'Failed to update announcement via admin API.');
       }
     }
     const list = getLocal<Announcement[]>(STORAGE_KEYS.ANNOUNCEMENTS, SAMPLE_ANNOUNCEMENTS);
@@ -1158,6 +1302,19 @@ export const dbService = {
       list[idx] = { ...list[idx], ...updates };
       setLocal(STORAGE_KEYS.ANNOUNCEMENTS, list);
     }
+  },
+
+  async deleteAnnouncement(id: string): Promise<void> {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
+      try {
+        await apiClient.adminDeleteAnnouncement(id);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminDeleteAnnouncement error:', err);
+        throw new Error(err?.message || 'Failed to delete announcement via admin API.');
+      }
+    }
+    const list = getLocal<Announcement[]>(STORAGE_KEYS.ANNOUNCEMENTS, SAMPLE_ANNOUNCEMENTS);
+    setLocal(STORAGE_KEYS.ANNOUNCEMENTS, list.filter((a) => a.id !== id));
   },
 
   // --- USERS MANAGEMENT (Admin) ---
@@ -1176,11 +1333,12 @@ export const dbService = {
   },
 
   async updateUserStatus(uid: string, status: 'active' | 'inactive'): Promise<void> {
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await updateDoc(doc(firestore, 'users', uid), { status });
-      } catch (err) {
-        console.warn('Firestore updateUserStatus fallback:', err);
+        await apiClient.adminUpdateStudentStatus(uid, status);
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdateStudentStatus error:', err);
+        throw new Error(err?.message || 'Failed to update student status via admin API.');
       }
     }
     const users = getLocal<UserProfile[]>(STORAGE_KEYS.USERS, []);
@@ -1231,11 +1389,16 @@ export const dbService = {
       updatedAt: new Date().toISOString(),
     };
 
-    if (isFirebaseConfigured() && firestore) {
+    if (isFirebaseConfigured() && auth && auth.currentUser) {
       try {
-        await setDoc(doc(firestore, 'settings', 'general'), updated, { merge: true });
-      } catch (err) {
-        console.warn('Firestore updatePlatformSettings fallback:', err);
+        const res = await apiClient.adminUpdateSettings(updated);
+        if (res && res.settings) {
+          setLocal(STORAGE_KEYS.SETTINGS, res.settings);
+          return res.settings;
+        }
+      } catch (err: any) {
+        console.error('[ACCA Master dbService] adminUpdateSettings error:', err);
+        throw new Error(err?.message || 'Failed to update platform settings via admin API.');
       }
     }
     setLocal(STORAGE_KEYS.SETTINGS, updated);

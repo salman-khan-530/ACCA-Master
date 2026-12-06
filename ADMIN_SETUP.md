@@ -1,96 +1,146 @@
-# ACCA Master — Administrator Setup & Management Guide
+# ACCA Master — Authoritative Administrator Setup & Security Guide
 
-This document explains how platform owners securely initialize administrator accounts, assign administrative privileges, manage topics, and bulk-import examination questions.
-
----
-
-## 1. Security Architecture & Strict Role Separation
-
-In accordance with strict production security standards:
-- **Zero Public Admin Triggers**: There are **no** "Switch to Admin" buttons, public admin links, or role-elevation checkboxes visible to students or visitors.
-- **Header Isolation**: The "Admin Console" link is dynamically rendered in the navigation header **only** when an authenticated user has `role: 'admin'`. Students see only their personal dashboard, practice tools, and bookmarks.
-- **Route Guards (RBAC)**: If an unauthorized user attempts to navigate directly to `/admin`, `ProtectedRoute.tsx` intercepts the request and serves a `403 Access Denied` barrier with no option to elevate privileges.
-- **Automatic Student Defaulting**: Every new account registered through `/register` is strictly created with `role: 'student'`.
+This document describes the security architecture, initial provisioning process, administrative operations, and immediate revocation mechanisms for **ACCA Master**.
 
 ---
 
-## 2. Administrator Authentication & Setup
+## 1. Authoritative Admin Architecture & Role-Based Access Control (RBAC)
 
-### A. Local / Offline Engine Testing
-To test administrative capabilities in offline/local mode:
-- Navigate to `/login`
-- Enter Administrator Email: `admin@accamaster.com`
-- Enter Password: `password123` (or any non-empty password)
-- Click **Sign In**: The system recognizes the administrator record and automatically routes you to `/admin`.
+ACCA Master implements an **authoritative database registry pattern** for administrator authorization:
 
-### B. Live Production Setup (Firebase Authentication & Cloud Firestore)
-When deploying to a live client domain:
-1. Register the client's official email at `/register` (e.g. `director@accamaster.com`).
-2. Open your **Firebase Console** -> **Firestore Database** -> `users` collection.
-3. Open the document corresponding to the administrator's `uid`.
-4. Change the `role` field value from `"student"` to `"admin"`:
+- **Registry Collection (`/admins/{uid}`)**: The single source of truth for administrative rights is the `/admins/{uid}` document in Cloud Firestore.
+- **Immediate Revocation**: Every protected admin request through the Cloudflare Worker backend verifies that `/admins/{uid}` exists and has `status === 'active'`. Privilege revocations take effect on the very next HTTP request without waiting for token refresh cycles.
+- **Untrusted User Documents**: The `role` field on `users/{uid}` is strictly non-authoritative and is **never** trusted by the backend or Firestore rules to grant privileged access.
+- **No Standalone Custom Claims**: Client tokens or custom claims alone can never bypass the authoritative database registry.
+- **Zero Client Direct Writes**: In `firestore.rules`, `/admins/{adminUid}` enforces `allow write: if false;`. No client SDK can modify or elevate administrative privileges. All administrative mutations are executed server-side via Google OAuth2 service account credentials.
+
+---
+
+## 2. Secure Initial Admin Provisioning (Bootstrap CLI)
+
+To provision the very first administrator without exposing secrets or embedding credentials in the codebase:
+
+### Prerequisites
+1. Ensure the administrator has registered an account in Firebase Authentication (e.g. via `/register` or Firebase Console) and you have their Firebase User ID (`UID`) and email.
+2. In `backend/`, ensure `.dev.vars` (or your host environment) contains:
+   ```env
+   FIREBASE_PROJECT_ID=acca-master
+   FIREBASE_CLIENT_EMAIL=your-service-account@acca-master.iam.gserviceaccount.com
+   FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+   ```
+   > **SECURITY NOTE**: `.dev.vars` is strictly excluded in `.gitignore` and must **never** be committed to version control.
+
+### Provisioning Command
+Run the bootstrap script from the `backend/` directory:
+
+```bash
+cd backend
+npm run bootstrap:admin -- --uid <ADMIN_UID> --email <ADMIN_EMAIL> --confirm
+```
+
+**Optional parameters:**
+- `--notes "Primary platform owner"`: Adds administrative provisioning audit notes.
+
+### What the Bootstrap Script Does:
+1. Obtains a short-lived OAuth2 bearer token from Google using the service account credentials.
+2. Reads the current document at `/admins/<ADMIN_UID>`.
+3. Commits an atomic write to `/admins/<ADMIN_UID>` with:
    ```json
    {
-     "role": "admin"
+     "uid": "<ADMIN_UID>",
+     "email": "<ADMIN_EMAIL>",
+     "role": "admin",
+     "status": "active",
+     "createdAt": "<ISO_TIMESTAMP>",
+     "updatedAt": "<ISO_TIMESTAMP>",
+     "provisionedBy": "cli_bootstrap"
    }
    ```
-5. The next time this user logs in, they are instantly recognized as an administrator and given access to `/admin`. Regular students will have zero access.
+4. Commits an immutable audit trail entry in `/audit_logs`:
+   ```json
+   {
+     "action": "ADMIN_PROVISIONED",
+     "targetUid": "<ADMIN_UID>",
+     "performedBy": "cli_bootstrap",
+     "timestamp": "<ISO_TIMESTAMP>"
+   }
+   ```
 
-### C. Advanced Production Protection (Firebase Custom Claims)
-For mission-critical deployments, admin roles can be enforced at the Firebase Auth token layer:
-```javascript
-import admin from 'firebase-admin';
+---
 
-admin.initializeApp();
-const uid = "YOUR_ADMIN_USER_UID";
+## 3. Immediate Privilege Revocation
 
-await admin.auth().setCustomUserClaims(uid, { role: 'admin' });
-console.log(`Administrator token claims assigned to UID: ${uid}`);
+When an administrator departs or privileges must be suspended:
+
+### Via Bootstrap CLI:
+```bash
+cd backend
+npm run bootstrap:admin -- --uid <ADMIN_UID> --email <ADMIN_EMAIL> --revoke --confirm
 ```
-The included `firestore.rules` file enforces that question creation, topic updates, and mock exam publishing require `request.auth.token.role == 'admin'`.
+
+### Via Admin REST API:
+An authenticated active administrator can revoke another administrator via:
+```http
+POST /api/admin/admins/:uid/revoke
+Authorization: Bearer <ID_TOKEN>
+Content-Type: application/json
+
+{
+  "notes": "Access terminated by Security Operations"
+}
+```
+
+### Revocation Mechanics:
+1. Sets `/admins/<ADMIN_UID>.status = "revoked"`.
+2. Writes an `ADMIN_REVOKED` entry to `/audit_logs`.
+3. Because `requireAdmin()` in `backend/src/middleware/admin.ts` checks `/admins/{uid}.status === 'active'` on every request, the user's admin access is instantly severed (HTTP 403 `FORBIDDEN`).
 
 ---
 
-## 3. Bulk Question Import using CSV
+## 4. Admin Management APIs
 
-Administrators can bulk-upload hundreds of MCQs in seconds using our integrated CSV parser.
+All `/api/admin/*` routes require:
+1. Valid Firebase Authentication ID token (`Authorization: Bearer <token>`).
+2. Authoritative registry check (`/admins/{uid}.status === 'active'`).
 
-### Step 1: Download the Template
-From the **Admin Console** -> **Question Bank** tab, click **"Download CSV Template"** or retrieve the template directly from `public/sample_questions_import_template.csv`.
-
-### Step 2: CSV Columns Specification
-| Column Header | Type | Example | Description |
-| :--- | :--- | :--- | :--- |
-| `id` | string | `fa1-import-101` | Unique question identifier |
-| `paperId` | string | `fa1` | Matching ACCA paper ID (lowercase) |
-| `topicId` | string | `fa1-t1` | Matching Topic ID (e.g., `fa1-t1`) |
-| `text` | string | `"What is...?"` | Complete question text (enclosed in quotes) |
-| `optionA` | string | `"Answer option A"` | Option A text |
-| `optionB` | string | `"Answer option B"` | Option B text |
-| `optionC` | string | `"Answer option C"` | Option C text |
-| `optionD` | string | `"Answer option D"` | Option D text |
-| `correctOption` | string | `B` | Option letter: `A`, `B`, `C`, or `D` |
-| `difficulty` | string | `easy` | `easy`, `medium`, or `hard` |
-| `marks` | number | `2` | Mark allocation (typically 2 for CBE) |
-| `explanation` | string | `"Detailed reason..."`| Accounting teaching explanation |
-| `syllabusReference`| string | `"FA1 Study Guide B.2"`| Syllabus outcome code |
-
-### Step 3: Uploading & Validation
-1. Click **"Upload CSV Questions"** in the Question Bank tab.
-2. The client parser validates each line, verifies that option keys and texts exist, and commits the records to Cloud Firestore.
-3. A success notification displays the exact number of imported and updated questions.
+### Available Endpoints:
+| Route | Method | Purpose |
+| :--- | :--- | :--- |
+| `/api/admin/questions` | `POST` | Create question with private answer key |
+| `/api/admin/questions/:id` | `PUT` | Update question & answer key |
+| `/api/admin/questions/:id` | `DELETE`| Soft-archive question |
+| `/api/admin/questions/import`| `POST` | Bulk import questions (max 100/batch) |
+| `/api/admin/students/:uid/status` | `PUT` | Suspend or activate student (`active` / `inactive`) |
+| `/api/admin/papers` | `GET`, `POST` | List and create ACCA papers |
+| `/api/admin/papers/:id` | `PUT`, `DELETE` | Update and delete ACCA papers |
+| `/api/admin/topics` | `GET`, `POST` | List and create syllabus topics |
+| `/api/admin/topics/:id` | `PUT`, `DELETE` | Update and delete syllabus topics |
+| `/api/admin/mock-exams` | `GET`, `POST` | List and create mock exams |
+| `/api/admin/mock-exams/:id` | `PUT`, `DELETE` | Update and delete mock exams |
+| `/api/admin/resources` | `GET`, `POST` | List and create learning resources |
+| `/api/admin/resources/:id` | `PUT`, `DELETE` | Update and delete learning resources |
+| `/api/admin/announcements` | `GET`, `POST` | List and create platform announcements |
+| `/api/admin/announcements/:id`| `PUT`, `DELETE` | Update and delete announcements |
+| `/api/admin/settings` | `GET`, `PUT` | Read and update platform settings & community links |
+| `/api/admin/admins` | `POST` | Provision admin via REST |
+| `/api/admin/admins/:uid/revoke` | `POST` | Revoke admin via REST |
 
 ---
 
-## 4. Managing Topics & Mock Examinations
+## 5. Student Account Suspension (`SEC-03`)
 
-### Adding Topics:
-1. Navigate to **Admin Console** -> **Topics** tab.
-2. Select target paper (e.g., `FA1` or `PM`).
-3. Click **"Add New Topic"**, assign code and difficulty level, and save.
+When a student account is set to `status: 'inactive'` by an administrator:
+1. The student profile in `users/{uid}` has `status: 'inactive'`.
+2. The server-side middleware `requireActiveUser()` intercepts all practice and exam requests (`/api/practice/verify`, `/api/exams/start`, `/api/exams/:id/autosave`, `/api/exams/:id/submit`).
+3. The server immediately returns HTTP 403 with code `ACCOUNT_INACTIVE`.
+4. Active administrators in `admins/{uid}` are never locked out of testing by student status changes.
 
-### Creating Timed Mock Examinations:
-1. Navigate to **Admin Console** -> **Mock Examinations** tab.
-2. Click **"Create Timed Mock"**.
-3. Set Exam Title, Paper, Question count, Duration (in minutes), and Pass Percentage (standard 50%).
-4. The system automatically links active questions and publishes the timed simulation to the student directory.
+---
+
+## 6. Audit Trail & Logging
+
+All mutations performed through the Admin API or bootstrap CLI generate an immutable audit log record in `/audit_logs`:
+- `action`: E.g. `PAPER_CREATED`, `QUESTION_UPDATED`, `STUDENT_STATUS_UPDATED`, `ADMIN_PROVISIONED`.
+- `targetId` / `targetUid`: Target document identifier.
+- `performedBy`: UID of administrator or `cli_bootstrap`.
+- `timestamp`: ISO-8601 UTC timestamp.

@@ -11,131 +11,182 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    // Authoritative Admin Authorization: Verified against active status in admins/{uid}
     function isAdmin() {
-      return isAuthenticated() && (
-        request.auth.token.admin == true ||
-        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin')
-      );
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.status == 'active';
     }
 
     // ==============================================================================
-    // 1. USER PROFILE PRIVACY
+    // 1. AUTHORITATIVE ADMIN REGISTRY
+    // ==============================================================================
+    match /admins/{adminUid} {
+      allow read: if isAdmin();
+      allow write: if false; // Only manageable through backend service account / bootstrap CLI
+    }
+
+    // ==============================================================================
+    // 2. AUDIT LOGS
+    // ==============================================================================
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false; // System generated audit trail only
+    }
+
+    // ==============================================================================
+    // 3. USER PROFILE PRIVACY & STRICT SCHEMA HARDENING
     // ==============================================================================
     match /users/{userId} {
-      // Students can ONLY read their own profile; admins can read all profiles
       allow read: if isOwner(userId) || isAdmin();
       
-      // Creating account: cannot self-assign role = 'admin'
-      allow create: if isAuthenticated() && request.auth.uid == userId &&
-                    request.resource.data.role == 'student';
+      // Creating account: cannot self-assign role = 'admin' or invalid status
+      allow create: if isAuthenticated() &&
+                    request.auth.uid == userId &&
+                    request.resource.data.keys().hasOnly([
+                      'uid', 'email', 'displayName', 'role', 'selectedPapers',
+                      'createdAt', 'updatedAt', 'photoURL', 'leaderboardOptIn', 'status'
+                    ]) &&
+                    request.resource.data.uid == userId &&
+                    request.resource.data.role == 'student' &&
+                    request.resource.data.status == 'active' &&
+                    request.resource.data.email is string &&
+                    request.resource.data.displayName is string &&
+                    request.resource.data.selectedPapers is list &&
+                    request.resource.data.leaderboardOptIn is bool;
                     
-      // Updates: regular users cannot alter their role or status; admins can update all
-      allow update: if isAdmin() || (
-        isOwner(userId) &&
-        request.resource.data.role == resource.data.role &&
-        request.resource.data.status == resource.data.status
-      );
+      // Updates: strict allowlist of student-updatable fields. Privileged fields (role, status, uid, email, createdAt) immutable.
+      allow update: if isOwner(userId) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                      'displayName', 'selectedPapers', 'leaderboardOptIn', 'photoURL', 'updatedAt'
+                    ]) &&
+                    request.resource.data.uid == resource.data.uid &&
+                    request.resource.data.email == resource.data.email &&
+                    request.resource.data.role == resource.data.role &&
+                    request.resource.data.status == resource.data.status &&
+                    request.resource.data.createdAt == resource.data.createdAt &&
+                    (request.resource.data.displayName is string) &&
+                    (request.resource.data.selectedPapers is list) &&
+                    (request.resource.data.leaderboardOptIn is bool);
       
-      allow delete: if isAdmin();
+      allow delete: if false; // User deactivation/deletion must be routed through authoritative backend
     }
 
-    // ACCA PAPERS (Public catalog)
+    // ==============================================================================
+    // 4. ACCA PAPERS & SYLLABUS TOPICS (Public Catalog, Backend Managed)
+    // ==============================================================================
     match /papers/{paperId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false; // Managed exclusively via backend service account
     }
 
-    // TOPICS (Public syllabus topics)
     match /topics/{topicId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false; // Managed exclusively via backend service account
     }
 
     // ==============================================================================
-    // 2. MCQ QUESTION & ANSWER PROTECTION
+    // 5. PUBLIC QUESTIONS & AUTHORITATIVE PRIVATE ANSWER PROTECTION
     // ==============================================================================
-    // Public question information (text, options, difficulty, marks) - NO correct answer or explanation
     match /questions/{questionId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false; // Managed exclusively via backend API (POST/PUT/DELETE /api/admin/questions)
     }
 
-    // Private answer information (correctOptionId, explanation)
-    // Only accessible by administrators OR an authenticated student who has recorded an attempt for that question
+    // Private answer keys (correctOptionId, explanation)
+    // Direct client access is strictly denied. Answers are verified and returned solely via trusted backend.
     match /question_answers/{questionId} {
-      allow read: if isAdmin() || (
-        isAuthenticated() &&
-        exists(/databases/$(database)/documents/question_attempts/$(request.auth.uid + '_' + questionId))
-      );
-      allow write: if isAdmin();
+      allow read: if false; // Strictly confidential. Only accessed server-side via Cloudflare Worker service account
+      allow write: if false;
     }
 
-    // QUESTION ATTEMPTS
+    // ==============================================================================
+    // 6. QUESTION ATTEMPTS (Server-Verified Practice Attempts)
+    // ==============================================================================
     match /question_attempts/{attemptId} {
+      // Students can view their own attempts; direct client writes are forbidden (handled by backend API)
       allow read: if isAuthenticated() && (
         resource.data.userId == request.auth.uid || isAdmin()
       );
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      allow update, delete: if isAdmin();
+      allow write: if false; // Created authoritatively only via POST /api/practice/verify
     }
 
-    // SAVED QUESTIONS (Bookmarks)
+    // ==============================================================================
+    // 7. SAVED QUESTIONS (Bookmarks)
+    // ==============================================================================
     match /saved_questions/{savedId} {
       allow read: if isAuthenticated() && (
         resource.data.userId == request.auth.uid || isAdmin()
       );
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
+      allow create: if isAuthenticated() &&
+                    request.resource.data.userId == request.auth.uid &&
+                    request.resource.data.keys().hasOnly(['id', 'userId', 'questionId', 'paperId', 'topicId', 'savedAt', 'notes']) &&
+                    request.resource.data.questionId is string;
       allow delete: if isAuthenticated() && (
         resource.data.userId == request.auth.uid || isAdmin()
       );
       allow update: if false;
     }
 
-    // MOCK EXAMS (Exam syllabus configuration)
+    // ==============================================================================
+    // 8. MOCK EXAMS, ATTEMPTS & FROZEN SNAPSHOTS
+    // ==============================================================================
     match /mock_exams/{mockId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false; // Managed exclusively via backend service account
     }
 
-    // ==============================================================================
-    // 3. EXAM ATTEMPT PROTECTION
-    // ==============================================================================
+    // Authoritative exam attempts: managed and verified exclusively by backend service account
     match /exam_attempts/{attemptId} {
       allow read: if isAuthenticated() && (
         resource.data.userId == request.auth.uid || isAdmin()
       );
-      allow create: if isAuthenticated() && request.resource.data.userId == request.auth.uid;
-      
-      // Updates permitted during in-progress autosaving, but FROZEN once submitted or timed out!
-      // Students cannot modify an already submitted attempt or touch another student's attempt.
-      allow update: if isAdmin() || (
-        isAuthenticated() &&
-        resource.data.userId == request.auth.uid &&
-        request.resource.data.userId == request.auth.uid &&
-        resource.data.status != 'submitted' &&
-        resource.data.status != 'timed_out'
-      );
-      
-      allow delete: if isAdmin();
+      allow write: if false; // Managed and scored exclusively by backend /api/exams endpoints
     }
 
-    // LEARNING RESOURCES
+    // Frozen exam question snapshots: immutable server snapshot at exam start
+    match /exam_snapshots/{attemptId} {
+      allow read: if isAdmin();
+      allow write: if false; // Immutable snapshot written solely by backend /api/exams/start
+    }
+
+    // ==============================================================================
+    // 9. MATERIALIZED USER STATISTICS & LEADERBOARD (Strict Privacy)
+    // ==============================================================================
+    match /user_stats/{uid} {
+      // Private student statistics: only the owner or an active admin can read; other students are forbidden
+      allow read: if isOwner(uid) || isAdmin();
+      allow write: if false; // Materialized and calculated solely by backend API
+    }
+
+    match /leaderboard/{entryId} {
+      allow read: if true;
+      allow write: if false; // Materialized and calculated solely by backend API
+    }
+
+    // ==============================================================================
+    // 10. LEARNING RESOURCES, ANNOUNCEMENTS & PLATFORM SETTINGS
+    // ==============================================================================
     match /resources/{resourceId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // ANNOUNCEMENTS
     match /announcements/{announcementId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false;
     }
 
-    // PLATFORM SETTINGS (Public contact & community links, admin editable)
     match /settings/{settingId} {
       allow read: if true;
-      allow write: if isAdmin();
+      allow write: if false;
+    }
+
+    // ==============================================================================
+    // 11. DEFAULT CATCH-ALL
+    // ==============================================================================
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

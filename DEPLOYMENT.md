@@ -14,16 +14,30 @@ This guide describes how to build and deploy **ACCA Master** to production using
 
 ## 2. Environment Variables Configuration
 
-In production, set the following environment variables in your deployment dashboard (or in `.env.production`):
+### Local Development
+Copy `.env.example` to `.env` (gitignored) and populate your development Firebase client keys. Keep `VITE_BACKEND_API_URL=http://localhost:8787` for local `npm run dev` with `wrangler dev`.
+
+### Production Hosting & CI/CD Builds
+Vite embeds `VITE_*` variables at build time during `npm run build`. In production, configure the following environment variables directly in your hosting/CI platform settings (Vercel, Netlify, Cloudflare Pages, or GitHub Actions — or use a strictly gitignored `.env.production`; **never** commit real secrets to Git):
 
 ```bash
 VITE_FIREBASE_API_KEY="AIzaSy..."
 VITE_FIREBASE_AUTH_DOMAIN="your-app.firebaseapp.com"
-VITE_FIREBASE_PROJECT_ID="your-app-id"
+VITE_FIREBASE_PROJECT_ID="acca-master"
 VITE_FIREBASE_STORAGE_BUCKET="your-app.appspot.com"
 VITE_FIREBASE_MESSAGING_SENDER_ID="123456789012"
 VITE_FIREBASE_APP_ID="1:123456789012:web:abcdef..."
+VITE_BACKEND_API_URL="https://api.accamaster.com"
 ```
+
+> [!IMPORTANT]
+> `VITE_BACKEND_API_URL` **must** use `https://` for production builds. `src/services/apiClient.ts` validates this strictly at startup in production mode and throws a configuration error if it is missing, empty, malformed, or uses `http://`.
+
+### Staging Firebase Isolation
+No staging Firebase project is pre-configured in this repository (`.firebaserc` only maps `default` -> `acca-master`). In `backend/wrangler.toml`, `[env.staging.vars]` intentionally leaves `FIREBASE_PROJECT_ID` unset so staging deploys cannot target production Firestore or Firebase Auth. Before deploying `--env staging`:
+1. Create a dedicated staging Firebase project (with Firebase Auth + Cloud Firestore enabled).
+2. Deploy `firestore.rules` and `firestore.indexes.json` to that staging Firebase project.
+3. Supply its project ID to the staging Worker (set `FIREBASE_PROJECT_ID` under `[env.staging.vars]` or pass `--var FIREBASE_PROJECT_ID:<staging-project-id>` at deploy time) along with staging service account credentials via `wrangler secret put FIREBASE_CLIENT_EMAIL --env staging` and `wrangler secret put FIREBASE_PRIVATE_KEY --env staging`.
 
 ---
 
@@ -64,7 +78,7 @@ firebase deploy --only hosting
 3. Select **Vite** framework preset.
 4. Set Build Command: `npm run build`.
 5. Set Output Directory: `dist`.
-6. Add the `VITE_FIREBASE_*` environment variables in the project settings.
+6. Add all `VITE_FIREBASE_*` variables and the production HTTPS `VITE_BACKEND_API_URL` in the Vercel project settings (Build Environment Variables).
 7. Click **Deploy**.
 
 ---

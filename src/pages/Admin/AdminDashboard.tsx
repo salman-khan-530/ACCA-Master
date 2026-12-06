@@ -204,15 +204,23 @@ export const AdminDashboard: React.FC = () => {
   // --- ACTIONS ---
   const handleToggleUserStatus = async (uid: string, currentStatus: string) => {
     const nextStatus = currentStatus === 'active' ? 'inactive' : 'active';
-    await dbService.updateUserStatus(uid, nextStatus);
-    showToast('success', `Student account status updated to ${nextStatus}.`);
-    reloadData();
+    try {
+      await dbService.updateUserStatus(uid, nextStatus);
+      showToast('success', `Student account status updated to ${nextStatus}.`);
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to update student status.');
+    }
   };
 
   const handleTogglePaperActive = async (paperId: string, currentActive: boolean) => {
-    await dbService.updatePaper(paperId, { isActive: !currentActive });
-    showToast('success', 'Paper visibility status updated.');
-    reloadData();
+    try {
+      await dbService.updatePaper(paperId, { isActive: !currentActive });
+      showToast('success', 'Paper visibility status updated.');
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to update paper status.');
+    }
   };
 
   const handleCreateTopic = async (e: React.FormEvent) => {
@@ -231,24 +239,32 @@ export const AdminDashboard: React.FC = () => {
       isActive: true,
     };
 
-    await dbService.addTopic(topicObj);
-    setShowTopicModal(false);
-    setNewTopic({
-      name: '',
-      code: '',
-      description: '',
-      paperId: selectedPaperId,
-      difficultyLevel: 'introductory',
-    });
-    showToast('success', 'New syllabus topic created successfully.');
-    reloadData();
+    try {
+      await dbService.addTopic(topicObj);
+      setShowTopicModal(false);
+      setNewTopic({
+        name: '',
+        code: '',
+        description: '',
+        paperId: selectedPaperId,
+        difficultyLevel: 'introductory',
+      });
+      showToast('success', 'New syllabus topic created successfully.');
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to create topic.');
+    }
   };
 
   const handleDeleteTopic = async (topicId: string) => {
     if (window.confirm('Are you sure you want to delete this topic?')) {
-      await dbService.deleteTopic(topicId);
-      showToast('success', 'Topic deleted successfully.');
-      reloadData();
+      try {
+        await dbService.deleteTopic(topicId);
+        showToast('success', 'Topic deleted successfully.');
+        reloadData();
+      } catch (err: any) {
+        showToast('error', err?.message || 'Failed to delete topic.');
+      }
     }
   };
 
@@ -279,31 +295,39 @@ export const AdminDashboard: React.FC = () => {
       createdAt: new Date().toISOString(),
     };
 
-    await dbService.addQuestion(qObj);
-    setShowQuestionModal(false);
-    setNewQuestion({
-      text: '',
-      paperId: selectedPaperId,
-      topicId: topics[0]?.id || 'fa1-t1',
-      optionA: '',
-      optionB: '',
-      optionC: '',
-      optionD: '',
-      correctOption: 'A',
-      explanation: '',
-      difficulty: 'medium',
-      marks: 2,
-      syllabusReference: '',
-    });
-    showToast('success', 'New practice question added to question bank.');
-    reloadData();
+    try {
+      await dbService.addQuestion(qObj);
+      setShowQuestionModal(false);
+      setNewQuestion({
+        text: '',
+        paperId: selectedPaperId,
+        topicId: topics[0]?.id || 'fa1-t1',
+        optionA: '',
+        optionB: '',
+        optionC: '',
+        optionD: '',
+        correctOption: 'A',
+        explanation: '',
+        difficulty: 'medium',
+        marks: 2,
+        syllabusReference: '',
+      });
+      showToast('success', 'New practice question added to question bank.');
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to create question.');
+    }
   };
 
   const handleDeleteQuestion = async (id: string) => {
     if (window.confirm('Delete this question from database?')) {
-      await dbService.deleteQuestion(id);
-      showToast('success', 'Question deleted successfully.');
-      reloadData();
+      try {
+        await dbService.deleteQuestion(id);
+        showToast('success', 'Question deleted successfully.');
+        reloadData();
+      } catch (err: any) {
+        showToast('error', err?.message || 'Failed to delete question.');
+      }
     }
   };
 
@@ -443,16 +467,24 @@ export const AdminDashboard: React.FC = () => {
       questionIds: selectedQIds,
     };
 
-    await dbService.addMockExam(mockObj);
-    setShowMockModal(false);
-    showToast('success', 'New timed mock examination created and published!');
-    reloadData();
+    try {
+      await dbService.addMockExam(mockObj);
+      setShowMockModal(false);
+      showToast('success', 'New timed mock examination created and published!');
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to create mock examination.');
+    }
   };
 
   const handleToggleMockPublish = async (mockId: string, currentPublished: boolean) => {
-    await dbService.updateMockExam(mockId, { isPublished: !currentPublished });
-    showToast('success', 'Mock exam publish status updated.');
-    reloadData();
+    try {
+      await dbService.updateMockExam(mockId, { isPublished: !currentPublished });
+      showToast('success', 'Mock exam publish status updated.');
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to update mock exam status.');
+    }
   };
 
   const handleDeleteMockExam = async (mockId: string, mockTitle: string) => {
@@ -461,9 +493,9 @@ export const AdminDashboard: React.FC = () => {
         await dbService.deleteMockExam(mockId);
         showToast('success', 'Mock exam deleted successfully.');
         reloadData();
-      } catch (err) {
+      } catch (err: any) {
         console.error('Failed to delete mock exam:', err);
-        showToast('error', 'Failed to delete mock exam.');
+        showToast('error', err?.message || 'Failed to delete mock exam.');
       }
     }
   };
@@ -481,11 +513,15 @@ export const AdminDashboard: React.FC = () => {
       isPublished: true,
     };
 
-    await dbService.addAnnouncement(annObj);
-    setShowAnnouncementModal(false);
-    setNewAnnouncement({ title: '', content: '', priority: 'normal' });
-    showToast('success', 'Announcement published across platform.');
-    reloadData();
+    try {
+      await dbService.addAnnouncement(annObj);
+      setShowAnnouncementModal(false);
+      setNewAnnouncement({ title: '', content: '', priority: 'normal' });
+      showToast('success', 'Announcement published across platform.');
+      reloadData();
+    } catch (err: any) {
+      showToast('error', err?.message || 'Failed to publish announcement.');
+    }
   };
 
   const handleCreateResource = async (e: React.FormEvent) => {

@@ -55,30 +55,57 @@ export const MockExamInterface: React.FC = () => {
         }
         setMockExam(exam);
 
-        // Fetch questions for this mock exam
-        const allQuestions = await dbService.getQuestions(exam.paperId);
-        let examQuestions: Question[] = [];
+        // Start authoritative session with frozen question snapshot
+        const session = await dbService.startExamSession(mockId);
+        if (session.attempt?.id) {
+          setExamAttemptId(session.attempt.id);
+        }
+        setQuestions(session.questions);
 
-        if (exam.questionIds && exam.questionIds.length > 0) {
-          const qMap = new Map(allQuestions.map((q) => [q.id, q]));
-          examQuestions = exam.questionIds
-            .map((id) => qMap.get(id))
-            .filter((q): q is Question => Boolean(q));
+        // Server-calculated deadline
+        if (session.attempt?.deadlineAt) {
+          const remainingSecs = Math.max(
+            0,
+            Math.floor((new Date(session.attempt.deadlineAt).getTime() - Date.now()) / 1000)
+          );
+          setSecondsRemaining(remainingSecs);
+        } else {
+          setSecondsRemaining(exam.durationMinutes * 60);
         }
 
-        // If not enough mapped, fill with paper questions
-        if (examQuestions.length === 0) {
-          examQuestions = allQuestions.slice(0, exam.totalQuestions);
+        if (session.attempt?.answers) {
+          setAnswers(session.attempt.answers);
         }
-
-        setQuestions(examQuestions);
-        setSecondsRemaining(exam.durationMinutes * 60);
+        if (session.attempt?.markedForReview) {
+          setMarkedForReview(session.attempt.markedForReview);
+        }
+      } catch (err) {
+        console.error('Failed to initialize exam session:', err);
       } finally {
         setLoading(false);
       }
     };
     initExam();
   }, [mockId, navigate]);
+
+  // Background Autosave every 25 seconds if changes occurred
+  useEffect(() => {
+    if (loading || isSubmitting || !examAttemptId || Object.keys(answers).length === 0) return;
+
+    const interval = setInterval(() => {
+      dbService
+        .autosaveExamSession(examAttemptId, {
+          answers,
+          markedForReview,
+          timeSpentSeconds: Math.round((Date.now() - startTime) / 1000),
+        })
+        .catch((err) => {
+          console.warn('[ACCA Master Autosave warning]:', err);
+        });
+    }, 25000);
+
+    return () => clearInterval(interval);
+  }, [loading, isSubmitting, examAttemptId, answers, markedForReview, startTime]);
 
   // Live Timer Countdown
   useEffect(() => {

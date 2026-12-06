@@ -1,0 +1,63 @@
+# ==============================================================================
+# ACCA MASTER — CLOUDFLARE WORKER CONFIGURATION (wrangler.toml)
+# ==============================================================================
+
+name = "acca-master-backend-dev"
+main = "src/index.ts"
+compatibility_date = "2024-09-23"
+compatibility_flags = ["nodejs_compat"]
+
+# Public non-secret environment variables (Development defaults)
+[vars]
+ENVIRONMENT = "development"
+FIREBASE_PROJECT_ID = "acca-master"
+CORS_ORIGINS = "http://localhost:5173,http://localhost:5174,http://127.0.0.1:5173"
+RATE_LIMIT_SHARDS = "16"
+
+# Secrets required at runtime (Set via `wrangler secret put` or local `.dev.vars`):
+# - FIREBASE_CLIENT_EMAIL
+# - FIREBASE_PRIVATE_KEY
+
+# ==============================================================================
+# DURABLE OBJECTS — DISTRIBUTED SQLITE RATE LIMITER
+# ==============================================================================
+[durable_objects]
+bindings = [
+  { name = "RATE_LIMITER_DO", class_name = "RateLimiterDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RateLimiterDO"]
+
+# ==============================================================================
+# STAGING ENVIRONMENT (Preview & Testing before Production cutover)
+# ==============================================================================
+[env.staging]
+name = "acca-master-backend-staging"
+[env.staging.vars]
+ENVIRONMENT = "staging"
+# Intentionally omitted so staging never targets the production Firebase project ("acca-master").
+# Supply your dedicated staging project ID once created (e.g. FIREBASE_PROJECT_ID = "<staging-project-id>"
+# or via `--var FIREBASE_PROJECT_ID:<staging-project-id>`), plus staging secrets via `wrangler secret put --env staging`.
+CORS_ORIGINS = "https://staging.accamaster.com,http://localhost:5173"
+RATE_LIMIT_SHARDS = "16"
+[env.staging.durable_objects]
+bindings = [
+  { name = "RATE_LIMITER_DO", class_name = "RateLimiterDO" }
+]
+
+# ==============================================================================
+# PRODUCTION ENVIRONMENT (Locked, Live Edge API)
+# ==============================================================================
+[env.production]
+name = "acca-master-backend"
+[env.production.vars]
+ENVIRONMENT = "production"
+FIREBASE_PROJECT_ID = "acca-master"
+CORS_ORIGINS = "https://accamaster.com,https://acca-master.web.app,https://acca-master.firebaseapp.com"
+RATE_LIMIT_SHARDS = "16"
+[env.production.durable_objects]
+bindings = [
+  { name = "RATE_LIMITER_DO", class_name = "RateLimiterDO" }
+]
